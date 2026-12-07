@@ -1781,8 +1781,8 @@
                 window.open(url, '_blank', 'noopener');
                 return;
             }
-            label.textContent = value + ' · ' + url;
-            newTab.href = url;
+            if (label) label.textContent = value + ' · ' + url;
+            if (newTab) newTab.href = url;
             modal.classList.add('is-open');
             document.body.style.overflow = 'hidden';
             frame.src = url;
@@ -1852,7 +1852,7 @@
                     <div class="min-w-0 flex-1 space-y-0.5">
                         <div class="flex items-center gap-2 flex-wrap">
                             ${wlCell(it.zh, 'zh', key, 'font-hanzi text-lg font-bold text-slate-900')}
-                            <button type="button" onclick="openHanziiLookup(${JSON.stringify(it.zh).replace(/</g, '\\u003c')})"
+                            <button type="button" data-hanzii-word="${esc(it.zh)}" onclick="openHanziiLookup(this.dataset.hanziiWord)"
                                 class="text-[10px] font-bold px-2 py-1 rounded-md bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-100"
                                 title="Tra từ này trên Hanzii">Hanzii <i class="fa-solid fa-arrow-up-right-from-square ml-1"></i></button>
                         </div>
@@ -2129,7 +2129,7 @@
                     <div class="flex items-start justify-between gap-3 px-4 py-3 rounded-xl bg-gray-50 border border-gray-100">
                         <div class="min-w-0">
                             <div class="flex items-center gap-2 flex-wrap">
-                                <button type="button" onclick="openHanziiLookup(${JSON.stringify(it.zh).replace(/</g, '\\u003c')})"
+                                <button type="button" data-hanzii-word="${esc(it.zh)}" onclick="openHanziiLookup(this.dataset.hanziiWord)"
                                     class="font-hanzi text-lg font-bold text-slate-900 hover:text-blue-700 underline decoration-dotted underline-offset-4"
                                     title="Tra từ này trên Hanzii">${esc(it.zh)}</button>
                                 <span class="text-[10px] text-blue-600 font-semibold">Tra Hanzii</span>
