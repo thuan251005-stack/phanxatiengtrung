@@ -47,6 +47,15 @@
         :focus-visible { outline: 3px solid rgba(26, 79, 214, .45); outline-offset: 2px; }
         #sidebar :focus-visible { outline-color: #FFCB1F; }
 
+        /* Cửa sổ tra cứu Hanzii nhúng trong Phản Xạ Trung */
+        #hanzii-lookup-modal { position: fixed; inset: 0; z-index: 100; display: none; }
+        #hanzii-lookup-modal.is-open { display: flex; }
+        #hanzii-lookup-modal .hanzii-panel { width: min(1100px, 96vw); height: min(88dvh, 900px); }
+        #hanzii-lookup-frame { width: 100%; height: 100%; border: 0; background: #fff; }
+        @media (max-width: 640px) {
+            #hanzii-lookup-modal .hanzii-panel { width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0; }
+        }
+
         /* Menu bên trái */
         .nav-link { width: 100%; text-align: left; position: relative; display: flex; align-items: center; gap: .75rem; padding: .7rem .9rem; border-radius: .75rem; color: #C9D6F5; font-weight: 500; font-size: .9rem; transition: background .15s, color .15s; }
         .nav-link:hover { background: rgba(255, 255, 255, .08); color: #fff; }
@@ -83,6 +92,35 @@
     </style>
 </head>
 <body class="bg-gray-50 text-gray-800 antialiased min-h-screen flex flex-col">
+<div id="hanzii-lookup-modal" class="items-center justify-center bg-slate-950/70 backdrop-blur-sm p-0 sm:p-4" role="dialog" aria-modal="true" aria-label="Tra cứu từ trên Hanzii">
+    <section class="hanzii-panel bg-white sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col">
+        <header class="flex items-center justify-between gap-3 px-4 py-3 border-b border-gray-200 bg-white shrink-0">
+            <div class="min-w-0">
+                <p class="font-bold text-slate-900">Tra cứu Hanzii</p>
+                <p id="hanzii-lookup-word" class="text-xs text-gray-500">Đang mở từ...</p>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+                <a id="hanzii-lookup-newtab" href="https://hanzii.net" target="_blank" rel="noopener noreferrer"
+                   class="px-3 py-2 rounded-lg bg-blue-50 text-blue-700 text-xs font-semibold hover:bg-blue-100">
+                   <i class="fa-solid fa-arrow-up-right-from-square mr-1"></i>Mở tab mới
+                </a>
+                <button type="button" onclick="closeHanziiLookup()" aria-label="Đóng cửa sổ tra cứu"
+                    class="w-9 h-9 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-700 flex items-center justify-center">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+        </header>
+        <div class="relative flex-1 min-h-0">
+            <iframe id="hanzii-lookup-frame" title="Trang tra cứu từ vựng Hanzii"
+                referrerpolicy="strict-origin-when-cross-origin"
+                allow="clipboard-read; clipboard-write"></iframe>
+        </div>
+        <p class="px-3 py-2 text-[11px] text-gray-500 bg-gray-50 border-t border-gray-200">
+            Nếu Hanzii không hiển thị trong khung, hãy chọn “Mở tab mới”. Việc nhúng phụ thuộc vào chính sách bảo mật của Hanzii.
+        </p>
+    </section>
+</div>
+
 
     <noscript><div style="padding:24px;text-align:center">Vui lòng bật JavaScript để sử dụng ứng dụng.</div></noscript>
     <div id="app" class="flex min-h-screen relative overflow-x-hidden">
@@ -1276,7 +1314,10 @@
             renderMainContent();
         }
         function setAnswerMode(mode) {
-            state.settings.answerMode = mode === 'typing' ? 'typing' : 'choice';
+            const cur = state.session && state.session.current;
+            // Câu đã trả lời giữ nguyên cách hiển thị của chế độ đã dùng để trả lời.
+            if (cur && cur.picked !== null && !cur.answeredMode) cur.answeredMode = state.settings.answerMode;
+            state.settings.answerMode = ['typing', 'arrange'].includes(mode) ? mode : 'choice';
             persist('phansa_settings', state.settings);
             if (state.session && state.session.phase === 'quiz' && state.session.current && state.session.current.picked === null) {
                 renderMainContent();
@@ -1284,6 +1325,105 @@
             } else {
                 renderMainContent();
             }
+        }
+        // ---------------------------- Sắp xếp từ thành câu ----------------------------
+        let ZH_SEGMENTER = null;
+        // Tách đáp án thành các thẻ từ (bỏ dấu câu). Tiếng Trung tách theo từ, tiếng Việt tách theo khoảng trắng.
+        function arrangeTokens(text, lang, catId) {
+            let v = String(text || '').normalize('NFC');
+            if (lang === 'vi') {
+                if (catId === 'tuvung') {
+                    // Bỏ chú giải trong ngoặc và nhãn từ loại, ví dụ "Danh từ: Họa sĩ (người vẽ tranh)".
+                    v = v.replace(/[(（][^()（）]*[)）]/g, ' ')
+                        .replace(/^\s*(danh|động|tính|phó|đại|lượng|số|giới|liên|trợ|thán)\s+từ\s*:/i, ' ') || v;
+                }
+                return v.toLocaleLowerCase('vi-VN').split(/\s+/)
+                    .map(w => w.replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, '')).filter(Boolean);
+            }
+            const isWord = w => /[\p{L}\p{N}]/u.test(w);
+            const chars = Array.from(v).filter(isWord);
+            if (typeof Intl === 'undefined' || !Intl.Segmenter) return chars;
+            ZH_SEGMENTER = ZH_SEGMENTER || new Intl.Segmenter('zh-CN', { granularity: 'word' });
+            const words = Array.from(ZH_SEGMENTER.segment(v), x => x.segment.trim()).filter(isWord);
+            // Từ đơn hoặc cụm quá ngắn: tách từng chữ để vẫn có thứ cần sắp xếp.
+            return words.length > 1 ? words : chars;
+        }
+        // Tạo bộ thẻ cho câu hiện tại (chỉ tạo một lần để thứ tự không đổi khi vẽ lại).
+        function ensureArrange(c, item) {
+            if (c.arrange) return c.arrange;
+            const target = arrangeTokens(c.correct, c.aLang, item.catId);
+            const tiles = target.slice();
+            if (tiles.length < 3) {
+                // Quá ít thẻ: thêm thẻ gây nhiễu lấy từ các đáp án khác trong cùng nhóm.
+                const extra = shuffle(distractorPool(item.catId, c.aLang).slice())
+                    .flatMap(x => arrangeTokens(x, c.aLang, item.catId));
+                for (const w of extra) {
+                    if (tiles.length >= 5) break;
+                    if (!tiles.includes(w)) tiles.push(w);
+                }
+            }
+            let mixed = shuffle(tiles.slice()), tries = 0;
+            while (tries++ < 8 && mixed.length > 1 && mixed.slice(0, target.length).join('|') === target.join('|')) mixed = shuffle(tiles.slice());
+            return (c.arrange = { target, tiles: mixed, order: [] });
+        }
+        function activeArrange() {
+            const s = state.session;
+            if (!s || s.phase !== 'quiz' || !s.current || s.current.picked !== null || state.settings.answerMode !== 'arrange') return null;
+            return s.current.arrange || null;
+        }
+        function arrangePick(i) {
+            const a = activeArrange();
+            if (!a || a.order.includes(i)) return;
+            a.order.push(i);
+            renderMainContent();
+        }
+        function arrangeUnpick(pos) {
+            const a = activeArrange();
+            if (!a) return;
+            a.order.splice(pos, 1);
+            renderMainContent();
+        }
+        function arrangeReset() {
+            const a = activeArrange();
+            if (!a) return;
+            a.order = [];
+            renderMainContent();
+        }
+        function submitArrangeAnswer() {
+            const a = activeArrange();
+            if (!a) return;
+            if (!a.order.length) { showToast('Hãy chọn các từ để ghép thành câu.', 'error'); return; }
+            const s = state.session, c = s.current, item = s.queue[s.idx];
+            // So sánh chuỗi ghép được, nên hai thẻ giống nhau có thể đổi chỗ cho nhau.
+            const ok = normalizeTypedAnswer(a.order.map(i => a.tiles[i]).join('')) === normalizeTypedAnswer(a.target.join(''));
+            c.picked = ok ? 0 : -1;
+            if (ok) {
+                if (!item._retry) s.roundCorrect++;
+            } else {
+                markWrong(s, item);
+            }
+            renderMainContent();
+        }
+        function renderArrange(c, item, answered, isRight) {
+            const a = ensureArrange(c, item);
+            const zh = c.aLang === 'zh';
+            const tileCls = zh ? 'font-hanzi text-xl sm:text-2xl font-bold' : 'text-sm sm:text-base font-medium';
+            const chosen = a.order.map((i, pos) => `<button type="button" ${answered ? 'disabled' : ''} onclick="arrangeUnpick(${pos})" title="Bấm để bỏ từ này" class="${tileCls} px-3 py-2 rounded-xl border-2 border-blue-300 bg-white text-slate-900">${esc(a.tiles[i])}</button>`).join('');
+            const bank = a.tiles.map((w, i) => {
+                const used = a.order.includes(i);
+                return `<button type="button" ${answered || used ? 'disabled' : ''} onclick="arrangePick(${i})" class="${tileCls} px-3 py-2 rounded-xl border-2 transition ${used ? 'border-gray-200 bg-gray-100 text-gray-300' : 'border-gray-200 bg-white text-slate-900 hover:border-blue-500 hover:bg-blue-50'}">${esc(w)}</button>`;
+            }).join('');
+            const box = answered ? (isRight ? 'border-emerald-500 bg-emerald-50' : 'border-red-500 bg-red-50') : 'border-dashed border-blue-300 bg-blue-50/50';
+            return `
+                <div aria-live="polite" class="min-h-[4.5rem] flex flex-wrap items-center justify-center gap-2 p-3 rounded-2xl border-2 ${box}">
+                    ${chosen || `<span class="text-sm text-gray-400">${answered ? 'Bạn chưa chọn từ nào' : 'Bấm các từ bên dưới theo đúng thứ tự'}</span>`}
+                </div>
+                ${answered ? '' : `
+                <div class="flex flex-wrap justify-center gap-2 py-2">${bank}</div>
+                <div class="flex gap-2">
+                    <button type="button" onclick="arrangeReset()" class="px-4 py-3.5 rounded-2xl border-2 border-blue-200 bg-white text-blue-700 font-semibold"><i class="fa-solid fa-rotate-left mr-1.5"></i>Xóa hết</button>
+                    <button type="button" onclick="submitArrangeAnswer()" class="flex-1 py-3.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-2xl transition">Kiểm tra đáp án</button>
+                </div>`}`;
         }
         function normalizeTypedAnswer(value) {
             return String(value || '').normalize('NFC').toLocaleLowerCase('vi-VN')
@@ -1565,17 +1705,99 @@
             let items = bankItems(catId, lessonNum);
             if (part) items = items.slice((part - 1) * SUBLESSON_SIZE, part * SUBLESSON_SIZE);
             if (!items.length) { showToast('Bài này chưa có dữ liệu.', 'error'); return; }
-            WORDLIST = { title: `${catLabel(getCat(catId))} - Bài ${lessonNum}${part ? ' · Phần ' + part : ''}`, items };
+            WORDLIST = { title: `${catLabel(getCat(catId))} - Bài ${lessonNum}${part ? ' · Phần ' + part : ''}`, items, origin: 'catalog', lessonNum, part };
             LIST_REVEALED = new Set();
             renderWordList();
         }
         function openSessionWordList() {
             const s = state.session;
             if (!s) return;
-            WORDLIST = { title: s.title, items: s.items };
+            WORDLIST = { title: s.title, items: s.items, origin: 'session' };
             LIST_REVEALED = new Set();
             renderWordList();
         }
+        // Danh sách bài học: mở phiên từ mục được chọn.
+        // Danh sách khi đang luyện/kiểm tra: đưa câu được chọn lên làm tiếp,
+        // giữ nguyên phiên, kết quả, các câu còn lại và thứ tự của chúng.
+        function practiceWordListItem(index) {
+            if (!WORDLIST || !Number.isInteger(index)) return;
+            const list = WORDLIST;
+            const item = list.items[index];
+            if (!item) return;
+            stopSpeaking();
+            closeWordList();
+            const s = state.session;
+            if (list.origin === 'session' && s && s.phase === 'quiz') {
+                const at = s.queue.findIndex((q, i) => i >= s.idx && (q === item || q.id === item.id && q.catId === item.catId));
+                if (at === s.idx) {
+                    // Câu đang hiển thị chính là câu được chọn.
+                } else if (at > s.idx) {
+                    const [chosen] = s.queue.splice(at, 1);
+                    // Không bỏ ngang câu đang làm: đưa câu chọn ngay sau câu hiện tại
+                    // nếu câu hiện tại đã được trả lời, ngược lại đổi câu hiện tại.
+                    if (s.current && s.current.picked !== null) {
+                        s.queue.splice(s.idx + 1, 0, chosen);
+                        showToast('Câu đã chọn sẽ xuất hiện ngay sau câu hiện tại.');
+                    } else {
+                        s.queue.splice(s.idx, 0, chosen);
+                        prepareQuestion();
+                    }
+                } else {
+                    // Câu đã qua: chèn một lượt ôn lại ngay tại vị trí hiện tại.
+                    const chosen = Object.assign({}, item, { _retry: true });
+                    if (s.current && s.current.picked !== null) {
+                        s.queue.splice(s.idx + 1, 0, chosen);
+                        showToast('Câu đã chọn sẽ xuất hiện ngay sau câu hiện tại.');
+                    } else {
+                        s.queue.splice(s.idx, 0, chosen);
+                        prepareQuestion();
+                    }
+                }
+                state.currentView = 'practice';
+                render();
+                if (s.current && s.current.picked === null) autoSpeak();
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+                return;
+            }
+            // Từ danh sách bài/ phần: bắt đầu từ mục này, sau đó tiếp tục các mục còn lại.
+            const items = list.items.slice(index).concat(list.items.slice(0, index));
+            state.selectedCategory = item.catId;
+            state.selectedLesson = list.lessonNum || null;
+            beginSession({ source: 'lesson', catId: item.catId, title: list.title, items });
+            state.currentView = 'practice';
+            render();
+            autoSpeak();
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+        function openHanziiLookup(word) {
+            const value = String(word || '').trim();
+            if (!value) return;
+            const url = 'https://hanzii.net/search/word/' + encodeURIComponent(value) + '?hl=vi';
+            const modal = document.getElementById('hanzii-lookup-modal');
+            const frame = document.getElementById('hanzii-lookup-frame');
+            const label = document.getElementById('hanzii-lookup-word');
+            const newTab = document.getElementById('hanzii-lookup-newtab');
+            if (!modal || !frame) {
+                window.open(url, '_blank', 'noopener');
+                return;
+            }
+            label.textContent = value + ' · ' + url;
+            newTab.href = url;
+            modal.classList.add('is-open');
+            document.body.style.overflow = 'hidden';
+            frame.src = url;
+        }
+        function closeHanziiLookup() {
+            const modal = document.getElementById('hanzii-lookup-modal');
+            const frame = document.getElementById('hanzii-lookup-frame');
+            if (modal) modal.classList.remove('is-open');
+            if (frame) frame.src = 'about:blank';
+            document.body.style.overflow = '';
+        }
+        document.addEventListener('keydown', function (event) {
+            if (event.key === 'Escape') closeHanziiLookup();
+        });
+
         function closeWordList() { WORDLIST = null; renderWordList(); }
         function toggleListMask(f) { LIST_MASK[f] = !LIST_MASK[f]; LIST_REVEALED = new Set(); renderWordList(); }
         function toggleListCell(key, f) {
@@ -1628,10 +1850,16 @@
                     <button onclick="toggleStarItem(${idx})" aria-label="Lưu vào sổ ghi chú" class="mt-1 text-amber-400 hover:text-amber-500 shrink-0"><i class="fa-${starred ? 'solid' : 'regular'} fa-star"></i></button>
                     <span class="mt-1 w-6 text-right text-[11px] font-mono text-gray-400 shrink-0">${idx + 1}.</span>
                     <div class="min-w-0 flex-1 space-y-0.5">
-                        <div>${wlCell(it.zh, 'zh', key, 'font-hanzi text-lg font-bold text-slate-900')}</div>
+                        <div class="flex items-center gap-2 flex-wrap">
+                            ${wlCell(it.zh, 'zh', key, 'font-hanzi text-lg font-bold text-slate-900')}
+                            <button type="button" onclick="openHanziiLookup(${JSON.stringify(it.zh).replace(/</g, '\\u003c')})"
+                                class="text-[10px] font-bold px-2 py-1 rounded-md bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-100"
+                                title="Tra từ này trên Hanzii">Hanzii <i class="fa-solid fa-arrow-up-right-from-square ml-1"></i></button>
+                        </div>
                         <div>${wlCell(it.py, 'py', key, 'text-xs font-semibold text-blue-700 tracking-wide')}</div>
                         <div>${wlCell(it.vi, 'vi', key, 'text-xs text-gray-600')}</div>
                     </div>
+                    <button type="button" onclick="practiceWordListItem(${idx})" title="Làm ngay câu này" aria-label="Làm ngay câu ${idx + 1}" class="shrink-0 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition"><i class="fa-solid fa-play mr-1"></i>Làm</button>
                     ${state.settings.tts ? `<button onclick="speakText(${JSON.stringify(it.zh).replace(/"/g, '&quot;')}, 'zh')" aria-label="Nghe" class="text-blue-600 hover:text-blue-800 p-1.5 shrink-0"><i class="fa-solid fa-volume-high"></i></button>` : ''}
                 </div>`;
             }).join('');
@@ -1721,8 +1949,8 @@
                     <div class="bg-gray-100 rounded-xl p-1 flex flex-wrap gap-1">
                         ${seg('vi2zh', 'Việt → Trung')}${seg('zh2vi', 'Trung → Việt')}${seg('mixed', 'Ngẫu nhiên')}
                     </div>
-                    <div class="bg-gray-100 rounded-xl p-1 flex gap-1">
-                        ${segMode('choice', 'Chọn đáp án')}${segMode('typing', 'Nhập đáp án')}
+                    <div class="bg-gray-100 rounded-xl p-1 flex flex-wrap gap-1">
+                        ${segMode('choice', 'Chọn đáp án')}${segMode('typing', 'Nhập đáp án')}${segMode('arrange', 'Sắp xếp câu')}
                     </div>
                     <button onclick="toggleTTS()" role="switch" aria-checked="${on}" class="flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-semibold transition ${on ? 'border-blue-300 bg-blue-50 text-blue-700' : 'border-gray-200 bg-white text-gray-500'}">
                         <i class="fa-solid ${on ? 'fa-volume-high' : 'fa-volume-xmark'}"></i>
@@ -1769,7 +1997,8 @@
             const item = s.queue[s.idx];
             const c = s.current;
             const answered = c.picked !== null;
-            const isRight = answered && (state.settings.answerMode === 'typing' ? c.picked === 0 : c.options[c.picked] === c.correct);
+            const mode = (answered && c.answeredMode) || state.settings.answerMode;
+            const isRight = answered && (mode === 'typing' || mode === 'arrange' ? c.picked === 0 : c.options[c.picked] === c.correct);
             const total = s.queue.length;
             const pct = Math.round((s.idx + (answered ? 1 : 0)) / total * 100);
             const starred = isStarred(item);
@@ -1778,7 +2007,7 @@
             const qBadge = qIsZh ? '中文' : 'Tiếng Việt';
             const letters = ['A', 'B', 'C', 'D'];
 
-            const optionsHTML = state.settings.answerMode === 'typing' ? `
+            const optionsHTML = mode === 'arrange' ? renderArrange(c, item, answered, isRight) : mode === 'typing' ? `
                 <form onsubmit="event.preventDefault(); submitTypedAnswer()" class="space-y-3">
                     <input id="typed-answer" type="text" ${answered ? 'disabled' : ''} autocomplete="off" spellcheck="false" placeholder="Nhập câu trả lời..." value="${answered ? esc(c.typedAnswer || '') : ''}" class="w-full px-4 py-4 rounded-2xl border-2 ${answered ? (isRight ? 'border-emerald-500 bg-emerald-50' : 'border-red-500 bg-red-50') : 'border-gray-200 bg-white'} focus:border-blue-600 focus:ring-4 focus:ring-blue-100 focus:outline-none transition text-center text-lg font-semibold text-slate-900">
                     ${answered ? '' : `<button type="submit" class="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-2xl transition">Kiểm tra đáp án</button>`}
@@ -1808,7 +2037,7 @@
             const feedback = answered ? `
                 <div class="mt-5 rounded-2xl border ${isRight ? 'border-emerald-200 bg-emerald-50' : 'border-red-200 bg-red-50'} p-4 sm:p-5">
                     <p class="text-sm font-bold ${isRight ? 'text-emerald-700' : 'text-red-600'}">
-                        <i class="fa-solid ${isRight ? 'fa-circle-check' : 'fa-circle-xmark'} mr-1.5"></i>${isRight ? 'Chính xác!' : (state.settings.answerMode === 'typing' ? 'Chưa đúng — đáp án đúng được hiển thị bên dưới.' : 'Chưa đúng — đáp án đúng được tô xanh.') + ' Câu này sẽ xuất hiện lại phía sau.'}
+                        <i class="fa-solid ${isRight ? 'fa-circle-check' : 'fa-circle-xmark'} mr-1.5"></i>${isRight ? 'Chính xác!' : (mode === 'typing' || mode === 'arrange' ? 'Chưa đúng — đáp án đúng được hiển thị bên dưới.' : 'Chưa đúng — đáp án đúng được tô xanh.') + ' Câu này sẽ xuất hiện lại phía sau.'}
                     </p>
                     <div class="mt-3 text-center">
                         <p class="font-hanzi text-2xl sm:text-3xl font-bold text-slate-900 leading-snug">${esc(item.zh)}</p>
@@ -1899,7 +2128,12 @@
                 const itemsHTML = open ? (nb.items.length ? nb.items.map(it => `
                     <div class="flex items-start justify-between gap-3 px-4 py-3 rounded-xl bg-gray-50 border border-gray-100">
                         <div class="min-w-0">
-                            <p class="font-hanzi text-lg font-bold text-slate-900">${esc(it.zh)}</p>
+                            <div class="flex items-center gap-2 flex-wrap">
+                                <button type="button" onclick="openHanziiLookup(${JSON.stringify(it.zh).replace(/</g, '\\u003c')})"
+                                    class="font-hanzi text-lg font-bold text-slate-900 hover:text-blue-700 underline decoration-dotted underline-offset-4"
+                                    title="Tra từ này trên Hanzii">${esc(it.zh)}</button>
+                                <span class="text-[10px] text-blue-600 font-semibold">Tra Hanzii</span>
+                            </div>
                             <p class="text-xs text-blue-700 font-semibold tracking-wide">${esc(it.py)}</p>
                             <p class="text-xs text-gray-600 mt-0.5">${esc(it.vi)}</p>
                         </div>
